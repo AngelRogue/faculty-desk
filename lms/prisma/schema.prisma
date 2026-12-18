@@ -1,0 +1,242 @@
+// Reference relational database schema (PostgreSQL + Prisma ORM)
+// Designed for full LMS parity alongside the live Firestore Enterprise data model in firebase-blueprint.json.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  STUDENT
+  INSTRUCTOR
+  ADMIN
+}
+
+enum CourseLevel {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+}
+
+enum CourseStatus {
+  DRAFT
+  PENDING_REVIEW
+  PUBLISHED
+  ARCHIVED
+}
+
+enum LessonType {
+  VIDEO
+  TEXT
+  PDF
+  QUIZ
+}
+
+enum EnrollmentStatus {
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+model User {
+  id             String           @id @default(cuid())
+  firebaseUid    String           @unique
+  email          String           @unique
+  displayName    String
+  avatarUrl      String?
+  role           UserRole         @default(STUDENT)
+  streakDays     Int              @default(0)
+  lastActiveDate DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  coursesTaught   Course[]         @relation("InstructorCourses")
+  enrollments     Enrollment[]
+  lessonProgress  LessonProgress[]
+  quizSubmissions QuizSubmission[]
+  discussions     DiscussionPost[]
+  certificates    Certificate[]
+  badges          UserBadge[]
+}
+
+model Course {
+  id              String       @id @default(cuid())
+  slug            String       @unique
+  title           String
+  subtitle        String
+  description     String       @db.Text
+  category        String
+  level           CourseLevel  @default(BEGINNER)
+  priceCents      Int          @default(0)
+  rating          Float        @default(0)
+  reviewCount     Int          @default(0)
+  durationHours   Float        @default(0)
+  thumbnailUrl    String
+  status          CourseStatus @default(DRAFT)
+  instructorId    String
+  instructor      User         @relation("InstructorCourses", fields: [instructorId], references: [id], onDelete: Restrict)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  modules         Module[]
+  enrollments     Enrollment[]
+  certificates    Certificate[]
+
+  @@index([status, category, level])
+  @@index([instructorId])
+}
+
+model Module {
+  id        String   @id @default(cuid())
+  courseId  String
+  course    Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  title     String
+  position  Int
+  createdAt DateTime @default(now())
+
+  lessons   Lesson[]
+
+  @@index([courseId, position])
+}
+
+model Lesson {
+  id              String           @id @default(cuid())
+  moduleId        String
+  module          Module           @relation(fields: [moduleId], references: [id], onDelete: Cascade)
+  title           String
+  type            LessonType
+  position        Int
+  durationMinutes Int              @default(10)
+  videoUrl        String?
+  contentMarkdown String?          @db.Text
+  isPreview       Boolean          @default(false)
+  createdAt       DateTime         @default(now())
+
+  resources       LessonResource[]
+  quiz            Quiz?
+  progress        LessonProgress[]
+  discussions     DiscussionPost[]
+
+  @@index([moduleId, position])
+}
+
+model LessonResource {
+  id        String @id @default(cuid())
+  lessonId  String
+  lesson    Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  title     String
+  fileType  String
+  fileUrl   String
+  sizeLabel String
+}
+
+model Enrollment {
+  id                    String           @id @default(cuid())
+  userId                String
+  user                  User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  courseId              String
+  course                Course           @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  status                EnrollmentStatus @default(ACTIVE)
+  progressPercent       Int              @default(0)
+  completedLessonsCount Int              @default(0)
+  lastLessonId          String?
+  nextDeadline          DateTime?
+  enrolledAt            DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  @@unique([userId, courseId])
+  @@index([courseId])
+}
+
+model LessonProgress {
+  id              String    @id @default(cuid())
+  userId          String
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lessonId        String
+  lesson          Lesson    @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  completed       Boolean   @default(false)
+  playbackSeconds Int       @default(0)
+  completedAt     DateTime?
+  updatedAt       DateTime  @updatedAt
+
+  @@unique([userId, lessonId])
+}
+
+model Quiz {
+  id            String           @id @default(cuid())
+  lessonId      String           @unique
+  lesson        Lesson           @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  title         String
+  passThreshold Int              @default(75)
+  questions     QuizQuestion[]
+  submissions   QuizSubmission[]
+}
+
+model QuizQuestion {
+  id           String   @id @default(cuid())
+  quizId       String
+  quiz         Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  position     Int
+  prompt       String
+  options      String[]
+  correctIndex Int
+  explanation  String
+}
+
+model QuizSubmission {
+  id                   String   @id @default(cuid())
+  userId               String
+  user                 User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  quizId               String
+  quiz                 Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  selectedAnswers      Int[]
+  scorePercent         Int
+  passed               Boolean
+  reviewedByInstructor Boolean  @default(false)
+  instructorFeedback   String?
+  submittedAt          DateTime @default(now())
+
+  @@index([userId, quizId])
+}
+
+model DiscussionPost {
+  id        String   @id @default(cuid())
+  lessonId  String
+  lesson    Lesson   @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  authorId  String
+  author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  title     String
+  body      String   @db.Text
+  upvotes   Int      @default(0)
+  resolved  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([lessonId, createdAt])
+}
+
+model Certificate {
+  id               String   @id @default(cuid())
+  userId           String
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  courseId         String
+  course           Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  verificationCode String   @unique
+  issuedAt         DateTime @default(now())
+
+  @@unique([userId, courseId])
+}
+
+model UserBadge {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  badgeCode String
+  awardedAt DateTime @default(now())
+
+  @@unique([userId, badgeCode])
+}

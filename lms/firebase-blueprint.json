@@ -1,0 +1,496 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated LMS user profile, role assignment, and gamification streak stats.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID.",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User full display name.",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified account email address.",
+          "maxLength": 200
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional avatar URL.",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "description": "RBAC role: student, instructor, or admin.",
+          "pattern": "^(student|instructor|admin)$"
+        },
+        "streakDays": {
+          "type": "number",
+          "description": "Consecutive learning days streak."
+        },
+        "badges": {
+          "type": "array",
+          "description": "Earned gamification badge identifiers."
+        },
+        "lastActiveDate": {
+          "type": "string",
+          "description": "ISO date string (YYYY-MM-DD) of last learning activity.",
+          "maxLength": 32
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO timestamp when profile was created.",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp of latest profile update.",
+          "maxLength": 64
+        }
+      },
+      "required": ["uid", "displayName", "email", "role", "streakDays", "createdAt", "updatedAt"]
+    },
+    "Course": {
+      "title": "Course",
+      "description": "Course catalog record containing structured modules, lessons, resources, and quiz definitions.",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "description": "URL-safe course slug.",
+          "maxLength": 120,
+          "pattern": "^[a-z0-9-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Course title.",
+          "maxLength": 160
+        },
+        "subtitle": {
+          "type": "string",
+          "description": "Concise course summary.",
+          "maxLength": 320
+        },
+        "description": {
+          "type": "string",
+          "description": "Full syllabus overview.",
+          "maxLength": 4000
+        },
+        "category": {
+          "type": "string",
+          "description": "Subject category.",
+          "maxLength": 80
+        },
+        "level": {
+          "type": "string",
+          "description": "Difficulty level: Beginner, Intermediate, or Advanced.",
+          "pattern": "^(Beginner|Intermediate|Advanced)$"
+        },
+        "price": {
+          "type": "number",
+          "description": "Price in USD (0 for free courses)."
+        },
+        "rating": {
+          "type": "number",
+          "description": "Average student rating (0 to 5)."
+        },
+        "reviewCount": {
+          "type": "number",
+          "description": "Number of course reviews."
+        },
+        "enrollmentCount": {
+          "type": "number",
+          "description": "Total enrolled learners."
+        },
+        "durationHours": {
+          "type": "number",
+          "description": "Estimated total course duration in hours."
+        },
+        "thumbnailUrl": {
+          "type": "string",
+          "description": "Course cover image path or URL.",
+          "maxLength": 500
+        },
+        "instructorId": {
+          "type": "string",
+          "description": "UID of the course instructor.",
+          "maxLength": 128
+        },
+        "instructorName": {
+          "type": "string",
+          "description": "Display name of the instructor.",
+          "maxLength": 120
+        },
+        "instructorTitle": {
+          "type": "string",
+          "description": "Academic or industry title of the instructor.",
+          "maxLength": 140
+        },
+        "status": {
+          "type": "string",
+          "description": "Publication workflow status: draft, pending_review, or published.",
+          "pattern": "^(draft|pending_review|published)$"
+        },
+        "modules": {
+          "type": "array",
+          "description": "Ordered course modules with embedded lessons, downloadable resources, and quizzes."
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "slug",
+        "title",
+        "subtitle",
+        "description",
+        "category",
+        "level",
+        "price",
+        "rating",
+        "enrollmentCount",
+        "durationHours",
+        "thumbnailUrl",
+        "instructorId",
+        "instructorName",
+        "status",
+        "modules",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Student enrollment in a course with aggregated progress and resume state.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "courseId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "courseTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "courseThumbnail": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "instructorName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "progressPercent": {
+          "type": "number"
+        },
+        "completedLessonsCount": {
+          "type": "number"
+        },
+        "totalLessonsCount": {
+          "type": "number"
+        },
+        "lastLessonId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "pattern": "^(active|completed)$"
+        },
+        "nextDeadline": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "enrolledAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "userId",
+        "courseId",
+        "courseTitle",
+        "progressPercent",
+        "completedLessonsCount",
+        "totalLessonsCount",
+        "status",
+        "enrolledAt",
+        "updatedAt"
+      ]
+    },
+    "LessonProgress": {
+      "title": "Lesson Progress",
+      "description": "Per-lesson completion toggle and video resume playback timestamp.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "courseId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "lessonId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "playbackSeconds": {
+          "type": "number"
+        },
+        "completedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["userId", "courseId", "lessonId", "completed", "playbackSeconds", "updatedAt"]
+    },
+    "QuizSubmission": {
+      "title": "Quiz Submission",
+      "description": "Automated assessment attempt with answers, percentage score, and pass/fail status.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "courseId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "courseInstructorId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "courseTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "lessonId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "quizTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "selectedAnswers": {
+          "type": "array"
+        },
+        "scorePercent": {
+          "type": "number"
+        },
+        "correctCount": {
+          "type": "number"
+        },
+        "totalQuestions": {
+          "type": "number"
+        },
+        "passThreshold": {
+          "type": "number"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "reviewedByInstructor": {
+          "type": "boolean"
+        },
+        "instructorFeedback": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "submittedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "userId",
+        "studentName",
+        "courseId",
+        "lessonId",
+        "quizTitle",
+        "selectedAnswers",
+        "scorePercent",
+        "correctCount",
+        "totalQuestions",
+        "passThreshold",
+        "passed",
+        "submittedAt"
+      ]
+    },
+    "DiscussionPost": {
+      "title": "Discussion Post",
+      "description": "Per-lesson Q&A thread post with replies and resolution marker.",
+      "type": "object",
+      "properties": {
+        "courseId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "lessonId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "authorName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "authorRole": {
+          "type": "string",
+          "pattern": "^(student|instructor|admin)$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "upvotes": {
+          "type": "number"
+        },
+        "upvotedBy": {
+          "type": "array"
+        },
+        "resolved": {
+          "type": "boolean"
+        },
+        "replies": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "courseId",
+        "lessonId",
+        "authorId",
+        "authorName",
+        "authorRole",
+        "title",
+        "body",
+        "upvotes",
+        "resolved",
+        "replies",
+        "createdAt"
+      ]
+    },
+    "Certificate": {
+      "title": "Certificate",
+      "description": "Verifiable course completion certificate awarded upon 100% syllabus completion.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "courseId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "courseTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "instructorName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "verificationCode": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^FD-[A-Z0-9-]+$"
+        },
+        "issuedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "userId",
+        "studentName",
+        "courseId",
+        "courseTitle",
+        "instructorName",
+        "verificationCode",
+        "issuedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User accounts, RBAC roles, and learning streaks."
+    },
+    "/courses/{courseId}": {
+      "schema": "Course",
+      "description": "Course catalog entries with embedded modules, lessons, resources, and quiz definitions."
+    },
+    "/enrollments/{enrollmentId}": {
+      "schema": "Enrollment",
+      "description": "Learner course enrollments keyed by {userId}_{courseId}."
+    },
+    "/lessonProgress/{progressId}": {
+      "schema": "LessonProgress",
+      "description": "Per-lesson completion and video resume timestamps keyed by {userId}_{courseId}_{lessonId}."
+    },
+    "/quizSubmissions/{submissionId}": {
+      "schema": "QuizSubmission",
+      "description": "Graded multiple-choice quiz attempts and instructor feedback."
+    },
+    "/discussions/{postId}": {
+      "schema": "DiscussionPost",
+      "description": "Per-lesson Q&A discussion threads and replies."
+    },
+    "/certificates/{certificateId}": {
+      "schema": "Certificate",
+      "description": "Verifiable course completion certificates keyed by {userId}_{courseId}."
+    }
+  }
+}

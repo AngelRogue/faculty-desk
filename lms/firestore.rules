@@ -1,0 +1,552 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - /users/{userId}: uid (string <= 128, immutable, == userId), displayName (string <= 120), email (string <= 200, immutable, matches verified auth email on create), photoURL (string <= 500), role ('student'|'instructor'|'admin'), streakDays (number 1..36500, step-bounded on owner update), badges (list <= 5 unique allowlisted badge codes), lastActiveDate (string <= 32), createdAt (string <= 64, immutable), updatedAt (string <= 64)
+// - /courses/{courseId}: slug (string <= 120, immutable), title (string <= 160), subtitle (string <= 320), description (string <= 4000), category (string <= 80), level ('Beginner'|'Intermediate'|'Advanced'), price (number 0..10000), rating (number 0..5), reviewCount (number >= 0), enrollmentCount (number >= 0), durationHours (number > 0..500), thumbnailUrl (string <= 500), instructorId (string <= 128, immutable), instructorName (string <= 120), instructorTitle (string <= 140), status ('draft'|'pending_review'|'published'), modules (list 1..20), createdAt (string <= 64, immutable), updatedAt (string <= 64)
+// - /enrollments/{enrollmentId} (ID: {uid}_{courseId}): id (immutable), userId (immutable), courseId (immutable), courseTitle (immutable, verified from course), courseThumbnail (immutable, verified from course), instructorName (immutable, verified from course), progressPercent (0..100), completedLessonsCount (0..totalLessonsCount), totalLessonsCount (1..500, immutable), lastLessonId, status ('active'|'completed'), nextDeadline, enrolledAt (immutable), updatedAt
+// - /lessonProgress/{progressId} (ID: {uid}_{courseId}_{lessonId}): id (immutable), userId (immutable), courseId (immutable), lessonId (immutable), completed (bool), playbackSeconds (0..86400), completedAt (string <= 64), updatedAt (string <= 64)
+// - /quizSubmissions/{submissionId}: userId (immutable), studentName, courseId (immutable), courseInstructorId (immutable, verified from published course), courseTitle (verified from course), lessonId, quizTitle, selectedAnswers (list 1..50, size == totalQuestions), scorePercent (0..100), correctCount (0..totalQuestions), totalQuestions (1..50), passThreshold (0..100), passed (== scorePercent >= passThreshold), reviewedByInstructor (bool), instructorFeedback (string <= 1000), submittedAt (immutable)
+// - /discussions/{postId}: courseId (immutable), lessonId (immutable), authorId (immutable), authorName (immutable), authorRole (immutable, verified against caller profile), title (string <= 200), body (string <= 3000), upvotes (0..500, == upvotedBy.size()), upvotedBy (list <= 500 unique UIDs), resolved (bool), replies (list <= 100, prefix-immutable append-only), createdAt (immutable), updatedAt
+// - /certificates/{certificateId} (ID: {uid}_{courseId}): id (immutable), userId (immutable), studentName, courseId (immutable), courseTitle (verified from completed enrollment), instructorName (verified from completed enrollment), verificationCode (FD-...), issuedAt (immutable)
+//
+// Access Matrix:
+// - /users/{userId}: get -> owner | admin; list -> admin; create -> owner (verified email match, role=='student' unless admin, badges==['first-login'], streakDays==1); update -> owner (role/email/uid/createdAt immutable, streak step-bounded) | admin (role in ['student','instructor'] & updatedAt only); delete -> admin
+// - /courses/{courseId}: get/list -> signed-in (status=='published' | instructorId==uid | admin); create -> signed-in (instructorId==uid, status in ['draft','pending_review'] unless admin); update -> instructor (cannot self-publish, cannot mutate live published course without re-submitting to draft/pending_review, counters/slug immutable) | admin; delete -> admin | instructor (unpublished only)
+// - /enrollments/{enrollmentId}: get -> admin | owner (supports null resource via deterministic {uid}_ prefix); list -> owner | admin; create -> owner (published course exists, deterministic ID, verified course metadata, initial 0% progress); update -> owner | admin (id/userId/courseId/courseTitle/courseThumbnail/instructorName/totalLessonsCount/enrolledAt immutable, status/progress consistent); delete -> admin
+// - /lessonProgress/{progressId}: get -> admin | owner (supports null resource via deterministic {uid}_ prefix); list -> owner | admin; create -> owner (published course or course instructor/admin, deterministic ID); update -> owner | admin (id/userId/courseId/lessonId immutable); delete -> admin
+// - /quizSubmissions/{submissionId}: get/list -> student owner | courseInstructorId | admin; create -> student owner (published course exists, courseInstructorId & courseTitle verified, unreviewed, passed consistent); update -> courseInstructorId | admin (only reviewedByInstructor & instructorFeedback); delete -> admin
+// - /discussions/{postId}: get/list -> signed-in (PII-free Q&A); create -> signed-in (published course or course instructor/admin, authorId==uid, authorRole verified, upvotes=1, upvotedBy=[uid], replies=[]); update -> author/admin (title/body/resolved) OR course instructor (resolved/updatedAt) OR signed-in peer UID-set upvote toggle OR signed-in prefix-immutable append-only reply (authorId & authorRole verified); delete -> author | admin
+// - /certificates/{certificateId}: get -> admin | owner (supports null resource via deterministic {uid}_ prefix); list -> owner | admin; create -> owner (deterministic ID, completed enrollment with 100% progress, courseTitle & instructorName verified); update/delete -> admin
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && request.auth.token.email == 'devilgamer167@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOwnedPrefixedDocId(docId) {
+      return isAuthenticated()
+        && docId.size() > request.auth.uid.size() + 1
+        && docId[0 : request.auth.uid.size() + 1] == request.auth.uid + '_';
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isSafeId(val) {
+      return val is string
+        && val.size() >= 1
+        && val.size() <= 128
+        && val.matches("^[a-zA-Z0-9_-]+$");
+    }
+
+    function isValidRole(role) {
+      return role == 'student' || role == 'instructor' || role == 'admin';
+    }
+
+    function matchesCallerRole(role) {
+      return (isAdmin() && role == 'admin')
+        || (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && role == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        );
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() <= 200
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}$");
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'photoURL', 'role',
+          'streakDays', 'badges', 'lastActiveDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL', 'role',
+          'streakDays', 'badges', 'lastActiveDate', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.uid, 128)
+        && isNonEmptyString(data.displayName, 120)
+        && isValidEmail(data.email)
+        && isBoundedString(data.photoURL, 500)
+        && isValidRole(data.role)
+        && data.streakDays is number && data.streakDays >= 1 && data.streakDays <= 36500
+        && data.badges is list && data.badges.size() <= 5
+        && data.badges.toSet().size() == data.badges.size()
+        && data.badges.toSet().hasOnly([
+          'first-login', 'enrolled-scholar', 'momentum-builder', 'quiz-ace', 'course-finisher'
+        ])
+        && isNonEmptyString(data.lastActiveDate, 32)
+        && isNonEmptyString(data.createdAt, 64)
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidCourse(data) {
+      return data.keys().hasAll([
+          'slug', 'title', 'subtitle', 'description', 'category', 'level',
+          'price', 'rating', 'reviewCount', 'enrollmentCount', 'durationHours',
+          'thumbnailUrl', 'instructorId', 'instructorName', 'instructorTitle',
+          'status', 'modules', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'slug', 'title', 'subtitle', 'description', 'category', 'level',
+          'price', 'rating', 'reviewCount', 'enrollmentCount', 'durationHours',
+          'thumbnailUrl', 'instructorId', 'instructorName', 'instructorTitle',
+          'status', 'modules', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.slug, 120)
+        && data.slug.matches("^[a-z0-9-]+$")
+        && isNonEmptyString(data.title, 160)
+        && isNonEmptyString(data.subtitle, 320)
+        && isNonEmptyString(data.description, 4000)
+        && isNonEmptyString(data.category, 80)
+        && (data.level == 'Beginner' || data.level == 'Intermediate' || data.level == 'Advanced')
+        && data.price is number && data.price >= 0 && data.price <= 10000
+        && data.rating is number && data.rating >= 0 && data.rating <= 5
+        && data.reviewCount is number && data.reviewCount >= 0
+        && data.enrollmentCount is number && data.enrollmentCount >= 0
+        && data.durationHours is number && data.durationHours > 0 && data.durationHours <= 500
+        && isNonEmptyString(data.thumbnailUrl, 500)
+        && isNonEmptyString(data.instructorId, 128)
+        && isNonEmptyString(data.instructorName, 120)
+        && isBoundedString(data.instructorTitle, 140)
+        && (data.status == 'draft' || data.status == 'pending_review' || data.status == 'published')
+        && data.modules is list && data.modules.size() >= 1 && data.modules.size() <= 20
+        && data.modules[0] is map
+        && data.modules[0].keys().hasAll(['id', 'title', 'summary', 'lessons'])
+        && data.modules[0].keys().hasOnly(['id', 'title', 'summary', 'lessons'])
+        && isNonEmptyString(data.modules[0].id, 128)
+        && isNonEmptyString(data.modules[0].title, 160)
+        && isBoundedString(data.modules[0].summary, 500)
+        && data.modules[0].lessons is list && data.modules[0].lessons.size() >= 1 && data.modules[0].lessons.size() <= 30
+        && isNonEmptyString(data.createdAt, 64)
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidEnrollment(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'courseId', 'courseTitle', 'courseThumbnail',
+          'instructorName', 'progressPercent', 'completedLessonsCount',
+          'totalLessonsCount', 'lastLessonId', 'status', 'nextDeadline',
+          'enrolledAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'courseId', 'courseTitle', 'courseThumbnail',
+          'instructorName', 'progressPercent', 'completedLessonsCount',
+          'totalLessonsCount', 'lastLessonId', 'status', 'nextDeadline',
+          'enrolledAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.id, 260)
+        && isSafeId(data.userId)
+        && isSafeId(data.courseId)
+        && isNonEmptyString(data.courseTitle, 160)
+        && isBoundedString(data.courseThumbnail, 500)
+        && isNonEmptyString(data.instructorName, 120)
+        && data.progressPercent is number && data.progressPercent >= 0 && data.progressPercent <= 100
+        && data.completedLessonsCount is number && data.completedLessonsCount >= 0
+        && data.totalLessonsCount is number && data.totalLessonsCount >= 1 && data.totalLessonsCount <= 500
+        && data.completedLessonsCount <= data.totalLessonsCount
+        && ((data.status == 'completed') == (data.progressPercent == 100))
+        && (data.progressPercent < 100 || data.completedLessonsCount == data.totalLessonsCount)
+        && isBoundedString(data.lastLessonId, 128)
+        && (data.status == 'active' || data.status == 'completed')
+        && isNonEmptyString(data.nextDeadline, 64)
+        && isNonEmptyString(data.enrolledAt, 64)
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidLessonProgress(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'courseId', 'lessonId',
+          'completed', 'playbackSeconds', 'completedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'courseId', 'lessonId',
+          'completed', 'playbackSeconds', 'completedAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.id, 380)
+        && isSafeId(data.userId)
+        && isSafeId(data.courseId)
+        && isSafeId(data.lessonId)
+        && data.completed is bool
+        && data.playbackSeconds is number && data.playbackSeconds >= 0 && data.playbackSeconds <= 86400
+        && isBoundedString(data.completedAt, 64)
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidQuizSubmission(data) {
+      return data.keys().hasAll([
+          'userId', 'studentName', 'courseId', 'courseInstructorId',
+          'courseTitle', 'lessonId', 'quizTitle', 'selectedAnswers',
+          'scorePercent', 'correctCount', 'totalQuestions', 'passThreshold',
+          'passed', 'reviewedByInstructor', 'instructorFeedback', 'submittedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'studentName', 'courseId', 'courseInstructorId',
+          'courseTitle', 'lessonId', 'quizTitle', 'selectedAnswers',
+          'scorePercent', 'correctCount', 'totalQuestions', 'passThreshold',
+          'passed', 'reviewedByInstructor', 'instructorFeedback', 'submittedAt'
+        ])
+        && isSafeId(data.userId)
+        && isNonEmptyString(data.studentName, 120)
+        && isSafeId(data.courseId)
+        && isNonEmptyString(data.courseInstructorId, 128)
+        && isNonEmptyString(data.courseTitle, 160)
+        && isSafeId(data.lessonId)
+        && isNonEmptyString(data.quizTitle, 160)
+        && data.selectedAnswers is list
+        && data.selectedAnswers.size() >= 1
+        && data.selectedAnswers.size() <= 50
+        && data.selectedAnswers.size() == data.totalQuestions
+        && data.scorePercent is number && data.scorePercent >= 0 && data.scorePercent <= 100
+        && data.correctCount is number && data.correctCount >= 0
+        && data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 50
+        && data.correctCount <= data.totalQuestions
+        && data.passThreshold is number && data.passThreshold >= 0 && data.passThreshold <= 100
+        && data.passed is bool
+        && data.passed == (data.scorePercent >= data.passThreshold)
+        && data.reviewedByInstructor is bool
+        && isBoundedString(data.instructorFeedback, 1000)
+        && isNonEmptyString(data.submittedAt, 64);
+    }
+
+    function isValidDiscussion(data) {
+      return data.keys().hasAll([
+          'courseId', 'lessonId', 'authorId', 'authorName', 'authorRole',
+          'title', 'body', 'upvotes', 'upvotedBy', 'resolved',
+          'replies', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'courseId', 'lessonId', 'authorId', 'authorName', 'authorRole',
+          'title', 'body', 'upvotes', 'upvotedBy', 'resolved',
+          'replies', 'createdAt', 'updatedAt'
+        ])
+        && isSafeId(data.courseId)
+        && isSafeId(data.lessonId)
+        && isSafeId(data.authorId)
+        && isNonEmptyString(data.authorName, 120)
+        && isValidRole(data.authorRole)
+        && isNonEmptyString(data.title, 200)
+        && isNonEmptyString(data.body, 3000)
+        && data.upvotes is number && data.upvotes >= 0 && data.upvotes <= 500
+        && data.upvotedBy is list && data.upvotedBy.size() <= 500
+        && data.upvotedBy.toSet().size() == data.upvotedBy.size()
+        && data.upvotes == data.upvotedBy.size()
+        && data.resolved is bool
+        && data.replies is list && data.replies.size() <= 100
+        && isNonEmptyString(data.createdAt, 64)
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isDiscussionOwnerOrAdminUpdate() {
+      return (resource.data.authorId == request.auth.uid || isAdmin())
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'body', 'resolved', 'updatedAt'
+        ]);
+    }
+
+    function isCourseInstructorResolveUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'resolved', 'updatedAt'
+        ])
+        && exists(/databases/$(database)/documents/courses/$(resource.data.courseId))
+        && get(/databases/$(database)/documents/courses/$(resource.data.courseId)).data.instructorId == request.auth.uid;
+    }
+
+    function isDiscussionUpvoteToggle() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'upvotes', 'upvotedBy', 'updatedAt'
+        ])
+        && (
+          (
+            !(request.auth.uid in resource.data.upvotedBy)
+            && request.resource.data.upvotedBy.size() == resource.data.upvotedBy.size() + 1
+            && request.resource.data.upvotedBy.toSet() == resource.data.upvotedBy.toSet().union([request.auth.uid].toSet())
+            && request.resource.data.upvotes == resource.data.upvotes + 1
+          )
+          ||
+          (
+            (request.auth.uid in resource.data.upvotedBy)
+            && request.resource.data.upvotedBy.size() == resource.data.upvotedBy.size() - 1
+            && request.resource.data.upvotedBy.toSet() == resource.data.upvotedBy.toSet().difference([request.auth.uid].toSet())
+            && request.resource.data.upvotes >= 0
+            && request.resource.data.upvotes == resource.data.upvotes - 1
+          )
+        );
+    }
+
+    function isDiscussionReplyAppend() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'replies', 'updatedAt'
+        ])
+        && request.resource.data.replies.size() == resource.data.replies.size() + 1
+        && request.resource.data.replies.size() <= 100
+        && (
+          resource.data.replies.size() == 0
+          || request.resource.data.replies[0 : resource.data.replies.size()] == resource.data.replies
+        )
+        && request.resource.data.replies[resource.data.replies.size()] is map
+        && request.resource.data.replies[resource.data.replies.size()].keys().hasAll([
+          'id', 'authorId', 'authorName', 'authorRole', 'body', 'createdAt'
+        ])
+        && request.resource.data.replies[resource.data.replies.size()].keys().hasOnly([
+          'id', 'authorId', 'authorName', 'authorRole', 'body', 'createdAt'
+        ])
+        && isNonEmptyString(request.resource.data.replies[resource.data.replies.size()].id, 128)
+        && request.resource.data.replies[resource.data.replies.size()].authorId == request.auth.uid
+        && isNonEmptyString(request.resource.data.replies[resource.data.replies.size()].authorName, 120)
+        && isValidRole(request.resource.data.replies[resource.data.replies.size()].authorRole)
+        && matchesCallerRole(request.resource.data.replies[resource.data.replies.size()].authorRole)
+        && isNonEmptyString(request.resource.data.replies[resource.data.replies.size()].body, 2000)
+        && isNonEmptyString(request.resource.data.replies[resource.data.replies.size()].createdAt, 64);
+    }
+
+    function isValidCertificate(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'studentName', 'courseId',
+          'courseTitle', 'instructorName', 'verificationCode', 'issuedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'studentName', 'courseId',
+          'courseTitle', 'instructorName', 'verificationCode', 'issuedAt'
+        ])
+        && isNonEmptyString(data.id, 260)
+        && isSafeId(data.userId)
+        && isNonEmptyString(data.studentName, 120)
+        && isSafeId(data.courseId)
+        && isNonEmptyString(data.courseTitle, 160)
+        && isNonEmptyString(data.instructorName, 120)
+        && isNonEmptyString(data.verificationCode, 64)
+        && data.verificationCode.matches("^FD-[A-Z0-9-]+$")
+        && isNonEmptyString(data.issuedAt, 64);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isOwner(userId)
+        && isValidUser(request.resource.data)
+        && request.resource.data.uid == userId
+        && request.resource.data.uid == request.auth.uid
+        && request.auth.token.email_verified == true
+        && request.resource.data.email == request.auth.token.email
+        && (request.resource.data.role == 'student' || isAdmin())
+        && request.resource.data.streakDays == 1
+        && request.resource.data.badges == ['first-login'];
+      allow update: if isValidUser(request.resource.data)
+        && areImmutableFieldsUnchanged(['uid', 'email', 'createdAt'])
+        && (
+          (
+            isOwner(userId)
+            && areImmutableFieldsUnchanged(['role'])
+            && (
+              request.resource.data.streakDays == 1
+              || request.resource.data.streakDays == resource.data.streakDays
+              || request.resource.data.streakDays == resource.data.streakDays + 1
+            )
+          )
+          ||
+          (
+            isAdmin()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'updatedAt'])
+            && (request.resource.data.role == 'student' || request.resource.data.role == 'instructor')
+          )
+        );
+      allow delete: if isAdmin();
+    }
+
+    match /courses/{courseId} {
+      allow get, list: if isAuthenticated()
+        && (
+          resource.data.status == 'published'
+          || resource.data.instructorId == request.auth.uid
+          || isAdmin()
+        );
+      allow create: if isAuthenticated()
+        && isValidCourse(request.resource.data)
+        && request.resource.data.instructorId == request.auth.uid
+        && (isAdmin() || request.resource.data.status == 'draft' || request.resource.data.status == 'pending_review')
+        && request.resource.data.enrollmentCount == 0
+        && request.resource.data.reviewCount == 0;
+      allow update: if isValidCourse(request.resource.data)
+        && areImmutableFieldsUnchanged(['slug', 'instructorId', 'createdAt'])
+        && (
+          isAdmin()
+          || (
+            isAuthenticated()
+            && resource.data.instructorId == request.auth.uid
+            && areImmutableFieldsUnchanged(['enrollmentCount', 'reviewCount', 'rating'])
+            && (
+              request.resource.data.status == 'draft'
+              || request.resource.data.status == 'pending_review'
+            )
+          )
+        );
+      allow delete: if isAdmin()
+        || (isAuthenticated() && resource.data.instructorId == request.auth.uid && resource.data.status != 'published');
+    }
+
+    match /enrollments/{enrollmentId} {
+      allow get: if isAuthenticated()
+        && (
+          isAdmin()
+          || (resource == null && isOwnedPrefixedDocId(enrollmentId))
+          || (resource != null && resource.data.userId == request.auth.uid)
+        );
+      allow list: if isAuthenticated()
+        && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated()
+        && isValidEnrollment(request.resource.data)
+        && request.resource.data.userId == request.auth.uid
+        && enrollmentId == request.auth.uid + '_' + request.resource.data.courseId
+        && request.resource.data.id == enrollmentId
+        && request.resource.data.progressPercent == 0
+        && request.resource.data.completedLessonsCount == 0
+        && request.resource.data.status == 'active'
+        && exists(/databases/$(database)/documents/courses/$(request.resource.data.courseId))
+        && get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.status == 'published'
+        && request.resource.data.courseTitle == get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.title
+        && request.resource.data.instructorName == get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.instructorName
+        && request.resource.data.courseThumbnail == get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.thumbnailUrl;
+      allow update: if isAuthenticated()
+        && (resource.data.userId == request.auth.uid || isAdmin())
+        && isValidEnrollment(request.resource.data)
+        && areImmutableFieldsUnchanged([
+          'id', 'userId', 'courseId', 'courseTitle', 'courseThumbnail',
+          'instructorName', 'totalLessonsCount', 'enrolledAt'
+        ]);
+      allow delete: if isAdmin();
+    }
+
+    match /lessonProgress/{progressId} {
+      allow get: if isAuthenticated()
+        && (
+          isAdmin()
+          || (resource == null && isOwnedPrefixedDocId(progressId))
+          || (resource != null && resource.data.userId == request.auth.uid)
+        );
+      allow list: if isAuthenticated()
+        && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated()
+        && isValidLessonProgress(request.resource.data)
+        && request.resource.data.userId == request.auth.uid
+        && progressId == request.auth.uid + '_' + request.resource.data.courseId + '_' + request.resource.data.lessonId
+        && request.resource.data.id == progressId
+        && exists(/databases/$(database)/documents/courses/$(request.resource.data.courseId))
+        && (
+          get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.status == 'published'
+          || get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.instructorId == request.auth.uid
+          || isAdmin()
+        );
+      allow update: if isAuthenticated()
+        && (resource.data.userId == request.auth.uid || isAdmin())
+        && isValidLessonProgress(request.resource.data)
+        && areImmutableFieldsUnchanged(['id', 'userId', 'courseId', 'lessonId']);
+      allow delete: if isAdmin();
+    }
+
+    match /quizSubmissions/{submissionId} {
+      allow get, list: if isAuthenticated()
+        && (
+          resource.data.userId == request.auth.uid
+          || resource.data.courseInstructorId == request.auth.uid
+          || isAdmin()
+        );
+      allow create: if isAuthenticated()
+        && isValidQuizSubmission(request.resource.data)
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.reviewedByInstructor == false
+        && request.resource.data.instructorFeedback == ''
+        && exists(/databases/$(database)/documents/courses/$(request.resource.data.courseId))
+        && get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.status == 'published'
+        && request.resource.data.courseInstructorId == get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.instructorId
+        && request.resource.data.courseTitle == get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.title;
+      allow update: if isAuthenticated()
+        && (resource.data.courseInstructorId == request.auth.uid || isAdmin())
+        && isValidQuizSubmission(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'reviewedByInstructor', 'instructorFeedback'
+        ]);
+      allow delete: if isAdmin();
+    }
+
+    match /discussions/{postId} {
+      allow get, list: if isAuthenticated();
+      allow create: if isAuthenticated()
+        && isValidDiscussion(request.resource.data)
+        && request.resource.data.authorId == request.auth.uid
+        && matchesCallerRole(request.resource.data.authorRole)
+        && request.resource.data.upvotes == 1
+        && request.resource.data.upvotedBy == [request.auth.uid]
+        && request.resource.data.replies.size() == 0
+        && request.resource.data.resolved == false
+        && exists(/databases/$(database)/documents/courses/$(request.resource.data.courseId))
+        && (
+          get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.status == 'published'
+          || get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.instructorId == request.auth.uid
+          || isAdmin()
+        );
+      allow update: if isAuthenticated()
+        && isValidDiscussion(request.resource.data)
+        && areImmutableFieldsUnchanged([
+          'courseId', 'lessonId', 'authorId', 'authorName', 'authorRole', 'createdAt'
+        ])
+        && (
+          isDiscussionOwnerOrAdminUpdate()
+          || isCourseInstructorResolveUpdate()
+          || isDiscussionUpvoteToggle()
+          || isDiscussionReplyAppend()
+        );
+      allow delete: if isAdmin()
+        || (isAuthenticated() && resource.data.authorId == request.auth.uid);
+    }
+
+    match /certificates/{certificateId} {
+      allow get: if isAuthenticated()
+        && (
+          isAdmin()
+          || (resource == null && isOwnedPrefixedDocId(certificateId))
+          || (resource != null && resource.data.userId == request.auth.uid)
+        );
+      allow list: if isAuthenticated()
+        && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated()
+        && isValidCertificate(request.resource.data)
+        && request.resource.data.userId == request.auth.uid
+        && certificateId == request.auth.uid + '_' + request.resource.data.courseId
+        && request.resource.data.id == certificateId
+        && exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + request.resource.data.courseId))
+        && get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + request.resource.data.courseId)).data.status == 'completed'
+        && get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + request.resource.data.courseId)).data.progressPercent == 100
+        && request.resource.data.courseTitle == get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + request.resource.data.courseId)).data.courseTitle
+        && request.resource.data.instructorName == get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + request.resource.data.courseId)).data.instructorName;
+      allow update, delete: if isAdmin();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

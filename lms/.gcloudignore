@@ -1,0 +1,15 @@
+.git/
+.env*
+.venv/
+venv/
+__pycache__/
+*.pyc
+/node_modules/
+/.next/cache/
+/.next/server/
+/.next/static/
+/.next/types/
+/public/
+.cache/
+*.log
+.DS_Store
