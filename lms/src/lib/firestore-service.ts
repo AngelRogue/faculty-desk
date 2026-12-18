@@ -17,7 +17,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from '@/lib/firebase';
+import { getClientDb, handleFirestoreError, OperationType } from '@/lib/firebase';
 import { getAllCourseLessons, slugify } from '@/lib/utils';
 import type {
   Certificate,
@@ -45,7 +45,7 @@ function daysBetween(dateA: string, dateB: string): number {
 }
 
 export async function syncUserProfile(user: User): Promise<UserProfile> {
-  const userRef = doc(db, 'users', user.uid);
+  const userRef = doc(getClientDb(), 'users', user.uid);
   const now = new Date().toISOString();
   const today = todayIsoDate();
 
@@ -101,7 +101,7 @@ export function subscribePublishedCourses(
   onData: (courses: Course[]) => void,
   onError?: (err: unknown) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'courses'), where('status', '==', 'published'));
+  const q = query(collection(getClientDb(), 'courses'), where('status', '==', 'published'));
   return onSnapshot(
     q,
     (snap) => {
@@ -122,7 +122,7 @@ export function subscribeInstructorCourses(
   onData: (courses: Course[]) => void
 ): Unsubscribe {
   const q = query(
-    collection(db, 'courses'),
+    collection(getClientDb(), 'courses'),
     where('instructorId', '==', instructorId)
   );
   return onSnapshot(
@@ -141,7 +141,7 @@ export function subscribeAllCoursesAdmin(
   onData: (courses: Course[]) => void
 ): Unsubscribe {
   return onSnapshot(
-    collection(db, 'courses'),
+    collection(getClientDb(), 'courses'),
     (snap) => {
       const items = snap.docs
         .map((d) => ({ ...(d.data() as Course), id: d.id }))
@@ -156,7 +156,7 @@ export function subscribeAllUsersAdmin(
   onData: (users: UserProfile[]) => void
 ): Unsubscribe {
   return onSnapshot(
-    collection(db, 'users'),
+    collection(getClientDb(), 'users'),
     (snap) => {
       const items = snap.docs
         .map((d) => ({ ...(d.data() as UserProfile), uid: d.id }))
@@ -172,7 +172,7 @@ export function subscribeUserEnrollments(
   onData: (enrollments: Enrollment[]) => void
 ): Unsubscribe {
   const q = query(
-    collection(db, 'enrollments'),
+    collection(getClientDb(), 'enrollments'),
     where('userId', '==', userId)
   );
   return onSnapshot(
@@ -193,7 +193,7 @@ export function subscribeCourseLessonProgress(
   onData: (progressMap: Record<string, LessonProgress>) => void
 ): Unsubscribe {
   const q = query(
-    collection(db, 'lessonProgress'),
+    collection(getClientDb(), 'lessonProgress'),
     where('userId', '==', userId),
     where('courseId', '==', courseId)
   );
@@ -216,7 +216,7 @@ export function subscribeUserQuizSubmissions(
   onData: (submissions: QuizSubmission[]) => void
 ): Unsubscribe {
   const q = query(
-    collection(db, 'quizSubmissions'),
+    collection(getClientDb(), 'quizSubmissions'),
     where('userId', '==', userId)
   );
   return onSnapshot(
@@ -237,7 +237,7 @@ export function subscribeCourseQuizSubmissions(
   onData: (submissions: QuizSubmission[]) => void
 ): Unsubscribe {
   const q = query(
-    collection(db, 'quizSubmissions'),
+    collection(getClientDb(), 'quizSubmissions'),
     where('courseId', '==', courseId),
     where('courseInstructorId', '==', instructorId)
   );
@@ -258,7 +258,7 @@ export function subscribeUserCertificates(
   onData: (certs: Certificate[]) => void
 ): Unsubscribe {
   const q = query(
-    collection(db, 'certificates'),
+    collection(getClientDb(), 'certificates'),
     where('userId', '==', userId)
   );
   return onSnapshot(
@@ -279,7 +279,7 @@ export function subscribeLessonDiscussions(
   onData: (posts: DiscussionPost[]) => void
 ): Unsubscribe {
   const q = query(
-    collection(db, 'discussions'),
+    collection(getClientDb(), 'discussions'),
     where('courseId', '==', courseId),
     where('lessonId', '==', lessonId)
   );
@@ -300,7 +300,7 @@ export async function enrollInCourse(
   course: Course
 ): Promise<Enrollment> {
   const enrollmentId = `${user.uid}_${course.id}`;
-  const ref = doc(db, 'enrollments', enrollmentId);
+  const ref = doc(getClientDb(), 'enrollments', enrollmentId);
   const now = new Date().toISOString();
   const lessons = getAllCourseLessons(course);
   const deadline = new Date(Date.now() + 14 * 86_400_000).toISOString();
@@ -328,7 +328,7 @@ export async function enrollInCourse(
       return { ...(existing.data() as Enrollment), id: existing.id };
     }
     await setDoc(ref, payload);
-    await updateDoc(doc(db, 'users', user.uid), {
+    await updateDoc(doc(getClientDb(), 'users', user.uid), {
       badges: arrayUnion('enrolled-scholar'),
       updatedAt: now,
     }).catch(() => {});
@@ -345,7 +345,7 @@ export async function saveVideoPlaybackPosition(
   playbackSeconds: number
 ): Promise<void> {
   const progressId = `${userId}_${courseId}_${lessonId}`;
-  const ref = doc(db, 'lessonProgress', progressId);
+  const ref = doc(getClientDb(), 'lessonProgress', progressId);
   const now = new Date().toISOString();
 
   try {
@@ -380,7 +380,7 @@ export async function toggleLessonCompletion(
   playbackSeconds = 0
 ): Promise<{ progressPercent: number; certificateIssued: boolean }> {
   const progressId = `${user.uid}_${course.id}_${lessonId}`;
-  const progressRef = doc(db, 'lessonProgress', progressId);
+  const progressRef = doc(getClientDb(), 'lessonProgress', progressId);
   const now = new Date().toISOString();
 
   try {
@@ -400,7 +400,7 @@ export async function toggleLessonCompletion(
     );
 
     const q = query(
-      collection(db, 'lessonProgress'),
+      collection(getClientDb(), 'lessonProgress'),
       where('userId', '==', user.uid),
       where('courseId', '==', course.id)
     );
@@ -419,7 +419,7 @@ export async function toggleLessonCompletion(
     const isComplete = progressPercent >= 100;
 
     const enrollmentId = `${user.uid}_${course.id}`;
-    const enrollmentRef = doc(db, 'enrollments', enrollmentId);
+    const enrollmentRef = doc(getClientDb(), 'enrollments', enrollmentId);
     const enrollSnap = await getDoc(enrollmentRef);
 
     if (enrollSnap.exists()) {
@@ -446,7 +446,7 @@ export async function toggleLessonCompletion(
     let certificateIssued = false;
     if (isComplete) {
       const certId = `${user.uid}_${course.id}`;
-      const certRef = doc(db, 'certificates', certId);
+      const certRef = doc(getClientDb(), 'certificates', certId);
       const existingCert = await getDoc(certRef);
       if (!existingCert.exists()) {
         const suffix = `${user.uid.slice(0, 4)}${course.id.slice(0, 4)}`
@@ -465,12 +465,12 @@ export async function toggleLessonCompletion(
         await setDoc(certRef, cert);
         certificateIssued = true;
       }
-      await updateDoc(doc(db, 'users', user.uid), {
+      await updateDoc(doc(getClientDb(), 'users', user.uid), {
         badges: arrayUnion('course-finisher'),
         updatedAt: now,
       }).catch(() => {});
     } else if (completedCount >= 1) {
-      await updateDoc(doc(db, 'users', user.uid), {
+      await updateDoc(doc(getClientDb(), 'users', user.uid), {
         badges: arrayUnion('momentum-builder'),
         updatedAt: now,
       }).catch(() => {});
@@ -519,10 +519,10 @@ export async function submitQuizAttempt(params: {
   };
 
   try {
-    const docRef = await addDoc(collection(db, 'quizSubmissions'), submissionData);
+    const docRef = await addDoc(collection(getClientDb(), 'quizSubmissions'), submissionData);
     if (passed) {
       await toggleLessonCompletion(params.user, params.course, params.lessonId, true, 0);
-      await updateDoc(doc(db, 'users', params.user.uid), {
+      await updateDoc(doc(getClientDb(), 'users', params.user.uid), {
         badges: arrayUnion('quiz-ace'),
         updatedAt: now,
       }).catch(() => {});
@@ -543,7 +543,7 @@ export async function createDiscussionPost(params: {
 }): Promise<void> {
   const now = new Date().toISOString();
   try {
-    await addDoc(collection(db, 'discussions'), {
+    await addDoc(collection(getClientDb(), 'discussions'), {
       courseId: params.courseId,
       lessonId: params.lessonId,
       authorId: params.user.uid,
@@ -582,7 +582,7 @@ export async function replyToDiscussionPost(params: {
   };
 
   try {
-    await updateDoc(doc(db, 'discussions', params.postId), {
+    await updateDoc(doc(getClientDb(), 'discussions', params.postId), {
       replies: arrayUnion(reply),
       updatedAt: now,
     });
@@ -597,7 +597,7 @@ export async function toggleUpvoteDiscussionPost(
   hasUpvoted: boolean
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, 'discussions', postId), {
+    await updateDoc(doc(getClientDb(), 'discussions', postId), {
       upvotedBy: hasUpvoted ? arrayRemove(userId) : arrayUnion(userId),
       upvotes: increment(hasUpvoted ? -1 : 1),
       updatedAt: new Date().toISOString(),
@@ -612,7 +612,7 @@ export async function toggleDiscussionResolved(
   resolved: boolean
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, 'discussions', postId), {
+    await updateDoc(doc(getClientDb(), 'discussions', postId), {
       resolved,
       updatedAt: new Date().toISOString(),
     });
@@ -662,7 +662,7 @@ export async function createInstructorCourse(params: {
   };
 
   try {
-    const ref = doc(db, 'courses', slug);
+    const ref = doc(getClientDb(), 'courses', slug);
     await setDoc(ref, payload);
     return slug;
   } catch (err) {
@@ -675,7 +675,7 @@ export async function updateCourseStatusAdmin(
   status: CourseStatus
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, 'courses', courseId), {
+    await updateDoc(doc(getClientDb(), 'courses', courseId), {
       status,
       updatedAt: new Date().toISOString(),
     });
@@ -689,7 +689,7 @@ export async function updateUserRoleAdmin(
   role: UserRole
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, 'users', targetUid), {
+    await updateDoc(doc(getClientDb(), 'users', targetUid), {
       role,
       updatedAt: new Date().toISOString(),
     });
@@ -703,7 +703,7 @@ export async function gradeQuizSubmissionInstructor(
   feedback: string
 ): Promise<void> {
   try {
-    await updateDoc(doc(db, 'quizSubmissions', submissionId), {
+    await updateDoc(doc(getClientDb(), 'quizSubmissions', submissionId), {
       reviewedByInstructor: true,
       instructorFeedback: feedback.trim(),
     });

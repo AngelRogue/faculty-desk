@@ -4,6 +4,9 @@ import './globals.css';
 import { ThemeProvider } from '@/components/providers/theme-provider';
 import { AuthProvider } from '@/components/providers/auth-provider';
 import { Navbar } from '@/components/layout/navbar';
+import { getRuntimeFirebaseConfig } from '@/lib/firebase-config.server';
+
+export const dynamic = 'force-dynamic';
 
 const inter = Inter({
   subsets: ['latin'],
@@ -34,6 +37,8 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const firebaseConfig = getRuntimeFirebaseConfig();
+
   return (
     <html
       lang="en"
@@ -48,7 +53,7 @@ export default function RootLayout({
           Skip to main content
         </a>
         <ThemeProvider>
-          <AuthProvider>
+          <AuthProvider initialConfig={firebaseConfig}>
             <Navbar />
             <main id="main-content" className="flex-1">
               {children}

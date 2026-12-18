@@ -1,20 +1,51 @@
 'use client';
 
-import { initializeApp, getApps, getApp } from 'firebase/app';
+import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
   signOut as firebaseSignOut,
+  type Auth,
   type User,
 } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { getFirestore, type Firestore } from 'firebase/firestore';
+import type { ClientFirebaseConfig } from '@/lib/firebase-config.server';
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+let cachedApp: FirebaseApp | null = null;
+let cachedAuth: Auth | null = null;
+let cachedDb: Firestore | null = null;
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+export function initFirebaseClient(config: ClientFirebaseConfig): {
+  app: FirebaseApp;
+  auth: Auth;
+  db: Firestore;
+} {
+  if (!cachedApp) {
+    cachedApp = getApps().length > 0 ? getApp() : initializeApp(config);
+  }
+  if (!cachedAuth) {
+    cachedAuth = getAuth(cachedApp);
+  }
+  if (!cachedDb) {
+    cachedDb = getFirestore(cachedApp, config.firestoreDatabaseId);
+  }
+  return { app: cachedApp, auth: cachedAuth, db: cachedDb };
+}
+
+export function getClientAuth(): Auth {
+  if (!cachedAuth) {
+    throw new Error('Firebase Auth has not been initialized yet.');
+  }
+  return cachedAuth;
+}
+
+export function getClientDb(): Firestore {
+  if (!cachedDb) {
+    throw new Error('Firestore has not been initialized yet.');
+  }
+  return cachedDb;
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -44,7 +75,7 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
-  const u = auth.currentUser;
+  const u = cachedAuth?.currentUser ?? null;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     operationType,
@@ -90,7 +121,7 @@ export async function signInWithGoogle(): Promise<SignInResult> {
   provider.setCustomParameters({ prompt: 'select_account' });
 
   try {
-    const credential = await signInWithPopup(auth, provider);
+    const credential = await signInWithPopup(getClientAuth(), provider);
     return { user: credential.user, needsStandaloneTab: false };
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code ?? '';
@@ -123,5 +154,5 @@ export async function signInWithGoogle(): Promise<SignInResult> {
 }
 
 export async function signOutUser(): Promise<void> {
-  await firebaseSignOut(auth);
+  await firebaseSignOut(getClientAuth());
 }

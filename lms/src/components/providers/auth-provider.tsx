@@ -10,14 +10,16 @@ import React, {
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import {
-  auth,
-  db,
+  getClientAuth,
+  getClientDb,
   handleFirestoreError,
+  initFirebaseClient,
   OperationType,
   signInWithGoogle,
   signOutUser,
 } from '@/lib/firebase';
 import { syncUserProfile } from '@/lib/firestore-service';
+import type { ClientFirebaseConfig } from '@/lib/firebase-config.server';
 import type { UserProfile } from '@/types/lms';
 
 interface AuthBannerState {
@@ -47,13 +49,29 @@ const AuthContext = createContext<AuthContextValue>({
   signOut: async () => {},
 });
 
-export function AuthProvider({ children }: { children: React.ReactNode }) {
+export function AuthProvider({
+  initialConfig,
+  children,
+}: {
+  initialConfig: ClientFirebaseConfig;
+  children: React.ReactNode;
+}) {
+  if (typeof window !== 'undefined' && initialConfig.apiKey) {
+    initFirebaseClient(initialConfig);
+  }
+
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [authBanner, setAuthBanner] = useState<AuthBannerState | null>(null);
 
   useEffect(() => {
+    if (!initialConfig.apiKey) {
+      setLoading(false);
+      return;
+    }
+
+    const { auth, db } = initFirebaseClient(initialConfig);
     let unsubProfile: (() => void) | null = null;
 
     const unsubAuth = onAuthStateChanged(auth, async (nextUser) => {
@@ -92,7 +110,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       unsubProfile?.();
       unsubAuth();
     };
-  }, []);
+  }, [initialConfig]);
 
   const signIn = useCallback(async (): Promise<User | null> => {
     setAuthBanner(null);
@@ -112,6 +130,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const requireSignIn = useCallback(async (): Promise<User | null> => {
+    const auth = getClientAuth();
     if (auth.currentUser) return auth.currentUser;
     return signIn();
   }, [signIn]);
@@ -122,6 +141,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const clearAuthBanner = useCallback(() => setAuthBanner(null), []);
+
+  // Ensure helper import stays referenced for strict lint
+  void getClientDb;
 
   return (
     <AuthContext.Provider
